@@ -66,7 +66,7 @@ export const Settings = memo(function Settings({
       </div>
 
       <section className="settings-group">
-        <h3>Pin dimensions</h3>
+        <h3>Default pin dimensions</h3>
         <PinDimensions circles={s.circles} />
         <SelectField label="Preset" value="" onChange={applyPreset}>
           <option value="">Custom settings</option>
@@ -147,7 +147,7 @@ export const Settings = memo(function Settings({
         <SelectField label="Layout" value={s.layout.arrangement} onChange={v => onChange({ ...s, layout: { ...s.layout, arrangement: v as typeof s.layout.arrangement } })}>
           <option value="auto">Auto · best capacity</option>
           <option value="grid">Grid</option>
-          <option value="staggered">Staggered</option>
+          <option value="staggered">Staggered (same-size cuts)</option>
         </SelectField>
         {dimension('Gap between cuts', s.layout.gap, v => onChange({ ...s, layout: { ...s.layout, gap: v } }))}
         <SelectField label="Design mixing" value={s.layout.mixing} onChange={v => onChange({ ...s, layout: { ...s.layout, mixing: v as typeof s.layout.mixing } })}>

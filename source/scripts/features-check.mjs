@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
-import { PDFDocument } from 'pdf-lib'
+import { decodePDFRawStream, PDFArray, PDFDocument, PDFRawStream } from 'pdf-lib'
 
 const root = path.resolve('local-data', `features-${Date.now()}`)
 const captures = path.resolve('local-data/review')
@@ -142,7 +142,23 @@ try {
   await expect(page.getByLabel('Artwork editor', { exact: true })).toBeVisible()
   console.log('step 5: sheet preview click-to-select ok')
 
-  // 6. Export individual pin PNGs ('pins' format).
+  // 6. Change only the second artwork, then export individual pin PNGs at both sizes.
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
+  await page.getByLabel('Set copies for all designs', { exact: true }).fill('1')
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+  await page.locator('.design-select').filter({ hasText: 'Second badge' }).first().click()
+  await expect(page.getByRole('heading', { name: 'Second badge', exact: true })).toBeVisible()
+  const sizeOverride = page.getByRole('checkbox', { name: 'Use custom pin dimensions' })
+  if (!(await sizeOverride.isVisible())) await page.getByRole('button', { name: 'Adjust artwork', exact: true }).click()
+  await sizeOverride.check()
+  await page.getByLabel('Artwork cut diameter', { exact: true }).fill('70')
+  await page.getByLabel('Artwork face diameter', { exact: true }).fill('58')
+  await expect(page.getByText('58 mm face / 70 mm cut', { exact: true })).toBeVisible()
+  await expect(page.locator('.layout-summary')).toContainText('Copies on this sheet')
+  await expect(page.getByLabel('Sheet 1 of 1', { exact: true })).toBeVisible()
+  await page.locator('.design-select').filter({ hasText: 'Split badge' }).click()
+  await expect(page.getByText('44 mm face / 53 mm cut', { exact: true })).toBeVisible()
+
   await page.getByRole('button', { name: 'Export sheets', exact: true }).click()
   await page.getByLabel('File format', { exact: true }).selectOption('pins')
   await page.getByLabel('Raster resolution', { exact: true }).selectOption('custom')
@@ -169,11 +185,33 @@ try {
   assert.equal(pinMeta.width, Math.round(53 * 150 / 25.4))
   assert.equal(pinMeta.height, Math.round(53 * 150 / 25.4))
   assert.equal(pinMeta.density, 150)
+  const customPinMeta = await sharp(path.join(exportParent, pinExportDir, pinFiles[1])).metadata()
+  assert.equal(customPinMeta.width, Math.round(70 * 150 / 25.4))
+  assert.equal(customPinMeta.height, customPinMeta.width)
+  assert.equal(customPinMeta.density, 150)
   const centerPixel = await sharp(path.join(exportParent, pinExportDir, pinFiles[0]))
     .extract({ left: Math.floor(pinMeta.width / 2), top: 6, width: 1, height: 1 })
     .raw().toBuffer()
   assert.ok(centerPixel[0] > 150 && centerPixel[1] < 85 && centerPixel[2] < 85, 'pin PNG includes the red Center mark')
   console.log('step 6: individual pin PNG export ok')
+
+  await page.getByRole('button', { name: 'Export sheets', exact: true }).click()
+  await page.getByLabel('File format', { exact: true }).selectOption('pdf')
+  await page.getByLabel('PDF color', { exact: true }).selectOption('rgb')
+  await page.getByRole('button', { name: 'Choose folder & export' }).click()
+  await page.getByRole('status').filter({ hasText: 'Export saved:' }).waitFor({ timeout: 60000 })
+  const sheetExportDir = (await readdir(exportParent)).find(n => n.startsWith('dfCuts-export-') && n !== pinExportDir)
+  assert.ok(sheetExportDir)
+  const mixedPdf = await PDFDocument.load(await readFile(path.join(exportParent, sheetExportDir, 'sheets.pdf')))
+  assert.equal(mixedPdf.getPageCount(), 1)
+  const contents = mixedPdf.getPage(0).node.Contents()
+  const streams = contents instanceof PDFArray ? contents.asArray().map(ref => mixedPdf.context.lookup(ref)) : [contents]
+  const commands = streams.filter(stream => stream instanceof PDFRawStream)
+    .map(stream => Buffer.from(decodePDFRawStream(stream).decode()).toString('ascii')).join('\n')
+  const cutDiameters = [...commands.matchAll(/^([\d.]+) 0 0 \1 0 0 cm$/gm)]
+    .map(([, width]) => Math.round(Number(width) * 25.4 / 72)).filter(diameter => diameter > 1).sort()
+  assert.deepEqual(cutDiameters, [53, 53, 70], 'all mixed cut sizes are preserved on the same PDF page')
+  console.log('mixed-size sheet PDF export ok')
 
   // 7. Export Calibration Sheet PDF from Sheet Setup.
   await page.getByRole('button', { name: 'Sheet', exact: true }).click()
@@ -199,12 +237,13 @@ try {
   await page.getByRole('button', { name: 'New', exact: true }).click()
   await expect(page.locator('.recent-projects')).toBeVisible()
   await page.locator('.recent-projects button').first().click()
-  await expect(page.locator('.layout-summary strong').first()).toHaveText('18')
+  await expect(page.locator('.layout-summary strong').first()).toHaveText('3')
+  await expect(page.locator('.layout-summary')).toContainText('Copies on this sheet')
   console.log('step 8: recent projects ok')
 
   assert.deepEqual(errors, [])
   await page.evaluate(() => window.desktop.setDirty(false))
-  console.log(JSON.stringify({ passed: true, checks: ['help about & shortcuts tab', 'folder & webp import', 'bleed fit', 'flip H + eyedropper on flipped artwork', 'undo/redo shortcuts', 'duplicate & batch fit/copies/fill-sheet', 'sheet preview click-to-select', 'individual pin PNG export', 'calibration sheet PDF', 'recent projects'] }, null, 2))
+  console.log(JSON.stringify({ passed: true, checks: ['help about & shortcuts tab', 'folder & webp import', 'bleed fit', 'flip H + eyedropper on flipped artwork', 'undo/redo shortcuts', 'duplicate & batch fit/copies/fill-sheet', 'sheet preview click-to-select', 'independent dimensions on one sheet', 'mixed-size pin PNG and sheet PDF exports', 'calibration sheet PDF', 'recent projects'] }, null, 2))
 } catch (error) {
   if (page) await page.screenshot({ animations: 'disabled', path: path.join(captures, 'features-failure.png') }).catch(() => {})
   throw error

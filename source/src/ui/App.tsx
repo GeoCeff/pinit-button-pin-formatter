@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { effectivePpi, fitImage, newProject, STARTER_PRESETS, type Design, type FitMode, type Preset, type Project } from '../core/model'
+import { designCircles, effectivePpi, fitImage, newProject, STARTER_PRESETS, type CircleSettings, type Design, type FitMode, type Preset, type Project } from '../core/model'
 import { buildSheetPlan, remainingSheetSlots } from '../core/layout'
 import { validateProject } from '../core/validation'
 import { buildRenderSpec, checkExportSize, type RenderSpec } from '../render/spec'
@@ -66,18 +66,32 @@ export function App() {
   const plan = spec?.plan
   const design = project.designs.find(d => d.id === selectedId) ?? project.designs[0]
   const safeDesign = spec?.project.designs.find(d => d.id === design?.id)
+  const circles = designCircles(project.settings, design)
+  const editorDesign = valid.length ? safeDesign : design
+  const editorCircles = designCircles(valid.length && spec ? spec.project.settings : project.settings, editorDesign)
+  const printedSizes = new Set(project.designs.filter(d => d.quantity > 0).map(d => {
+    const size = designCircles(project.settings, d)
+    return `${size.inner}/${size.outer}`
+  }))
   const asset = project.assets.find(a => a.id === design?.assetId)
   const dirty = project.revision !== savedRevision
   const saveState = ioBusy ? 'working' : dirty ? 'unsaved' : location ? 'saved' : 'local'
   const saveLabel = ioBusy ? 'Working…' : dirty ? 'Unsaved changes' : location ? 'Saved locally' : 'Local project'
   const total = project.designs.reduce((n, d) => n + (Number.isFinite(d.quantity) ? d.quantity : 0), 0)
-  const remainingSlots = plan ? remainingSheetSlots(plan, total) : 0
+  const remainingSlots = renderedSpec && deferred === project ? remainingSheetSlots(renderedSpec.plan, total) : 0
   const lowResCount = project.designs.filter(d => d.quantity > 0 && effectivePpi(d.transform) < 200).length
   const currentDesignId = design?.id
 
   const updateDesign = useCallback((patch: Partial<Design>, coalesceKey?: string) => {
     if (currentDesignId) dispatch({ type: 'design', id: currentDesignId, patch, coalesceKey: coalesceKey ? `${currentDesignId}:${coalesceKey}` : undefined })
   }, [currentDesignId])
+
+  const updateArtworkSize = (size: CircleSettings | undefined, field?: keyof CircleSettings) => {
+    if (currentDesignId) dispatch({
+      type: 'designCircles', id: currentDesignId, circles: size,
+      coalesceKey: field ? `${currentDesignId}:size:${field}` : undefined,
+    })
+  }
 
   const updateSettings = useCallback((settings: Project['settings']) => {
     dispatch({ type: 'settings', settings, coalesceKey: 'settings' })
@@ -266,7 +280,7 @@ export function App() {
 
   function fit(mode: Exclude<FitMode, 'manual'>) {
     if (!asset || valid.length) return
-    updateDesign({ fit: mode, transform: fitImage(asset, project.settings.circles, mode) })
+    updateDesign({ fit: mode, transform: fitImage(asset, circles, mode) })
   }
 
   const savePreset = useCallback(async (name: string) => {
@@ -459,7 +473,6 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
-  const circles = spec?.project.settings.circles ?? project.settings.circles
   const setOutput = (output: Project['settings']['output']) => updateSettings({ ...project.settings, output })
   function closeTutorial() {
     try { localStorage.setItem('pinit.quick-start.v1', 'seen') } catch {}
@@ -637,8 +650,7 @@ export function App() {
               <strong>{project.designs.length} {project.designs.length === 1 ? 'design' : 'designs'}</strong>
               <span>{total.toLocaleString()} {total === 1 ? 'copy' : 'copies'} to print</span>
               <div className="summary-dimensions">
-                <span>{circles.inner} mm face</span>
-                <span>{circles.outer} mm cut</span>
+                <span>{printedSizes.size > 1 ? 'Mixed pin sizes' : printedSizes.size === 1 ? `${[...printedSizes][0]} mm face/cut` : ''}</span>
               </div>
               <button className="text-button" onClick={() => setWorkspaceView('artwork')}>
                 <Icon name="left" size={16} />Back to artwork
@@ -685,6 +697,8 @@ export function App() {
                 {design && asset ? (
                   <ArtworkControls
                     design={design}
+                    circles={circles}
+                    onSizeChange={updateArtworkSize}
                     asset={asset}
                     onChange={updateDesign}
                     onFit={fit}
@@ -698,14 +712,14 @@ export function App() {
               </aside>
 
               <div className="stage-surface">
-                {design && asset && safeDesign && spec ? (
+                {design && asset && editorDesign ? (
                   <>
                     <Editor
                       key={design.id + '-' + asset.id}
-                      design={valid.length || !result.ok ? safeDesign : design}
+                      design={editorDesign}
                       asset={asset}
                       image={images[design.assetId]}
-                      circles={spec.project.settings.circles}
+                      circles={editorCircles}
                       onChange={updateDesign}
                       guideVisibility={{ ...guides, centerColor: project.settings.output.guides.centerColor }}
                       picking={picking}
@@ -834,11 +848,11 @@ export function App() {
           </div>
           <footer className="layout-summary">
             <div><strong>{total.toLocaleString()}</strong><span>Total copies</span></div>
-            <div><strong>{plan?.perSheet ?? 0}</strong><span>Copies / sheet</span></div>
+            <div><strong>{plan?.variableCapacity ? plan.sheets[page]?.slots.length ?? 0 : plan?.perSheet ?? 0}</strong><span>{plan?.variableCapacity ? 'Copies on this sheet' : 'Copies / sheet'}</span></div>
           </footer>
           <div className="packing-detail">
             <p><span>Layout</span><strong>{plan?.arrangement ?? 'No layout'}</strong></p>
-            <p><span title="Margin between the face and cut boundary">Wrap</span><strong>{((circles.outer - circles.inner) / 2).toLocaleString(undefined, { maximumFractionDigits: 2 })} mm</strong></p>
+            <p><span title="Margin between the face and cut boundary of the selected artwork">{design ? 'Artwork wrap' : 'Wrap'}</span><strong>{((circles.outer - circles.inner) / 2).toLocaleString(undefined, { maximumFractionDigits: 2 })} mm</strong></p>
             {plan && total > 0 && remainingSlots > 0 && project.designs.length > 0 ? (
               <p className="packing-fill-row">
                 <span>Sheet space</span>

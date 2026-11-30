@@ -1,10 +1,11 @@
-import { fitImage, newProject, type Design, type FitMode, type Project, type Settings } from '../core/model'
+import { designCircles, validCircles, fitImage, newProject, type Design, type FitMode, type Project, type Settings } from '../core/model'
 import type { Imported } from '../bridge'
 
 export type Action =
   | { type: 'replace'; project: Project }
   | { type: 'name'; name: string }
   | { type: 'settings'; settings: Settings }
+  | { type: 'designCircles'; id: string; circles: Design['circles'] }
   | { type: 'design'; id: string; patch: Partial<Design> }
   | { type: 'import'; images: Imported[] }
   | { type: 'remove'; id: string }
@@ -47,6 +48,19 @@ function applyAction(state: Project, action: Action): Project {
       break
     case 'design':
       next = { ...state, designs: state.designs.map(d => d.id === action.id ? { ...d, ...action.patch } : d) }
+      break
+    case 'designCircles':
+      next = {
+        ...state,
+        designs: state.designs.map(design => {
+          if (design.id !== action.id) return design
+          const updated = { ...design, circles: action.circles }
+          const circles = designCircles(state.settings, updated)
+          const asset = state.assets.find(a => a.id === design.assetId)
+          if (!asset || design.fit === 'manual' || !validCircles(circles)) return updated
+          return { ...updated, transform: { ...design.transform, mmPerPixel: fitImage(asset, circles, design.fit).mmPerPixel } }
+        }),
+      }
       break
     case 'import':
       if (!action.images.length) return state
@@ -98,7 +112,7 @@ function applyAction(state: Project, action: Action): Project {
         ...state,
         designs: state.designs.map(d => {
           const asset = assets.get(d.assetId)
-          return asset ? { ...d, fit: action.mode, transform: fitImage(asset, state.settings.circles, action.mode) } : d
+          return asset ? { ...d, fit: action.mode, transform: fitImage(asset, designCircles(state.settings, d), action.mode) } : d
         }),
       }
       break

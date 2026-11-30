@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { defaultSettings, effectivePpi, fitImage, mmToPixels, mmToPt, newProject, pinExportFilename, STARTER_PRESETS, type Project } from './model'
-import { buildSheetPlan, remainingSheetSlots } from './layout'
+import { buildSheetPlan, remainingSheetSlots, sheetLabel } from './layout'
 import { parseProject, validateProject } from './validation'
 import { checkExportSize } from '../render/spec'
 
@@ -26,6 +26,40 @@ function planned(p: Project) {
 }
 
 describe('physical geometry and fit', () => {
+  it('packs independently sized artwork on one sheet with room for guides and gap', () => {
+    const p = order()
+    p.designs[0].quantity = 2
+    p.designs[1].quantity = 2
+    p.designs[1].circles = { inner: 58, outer: 70, safeInset: 2.5 }
+    p.settings.output.guides.crosshairs = true
+    p.settings.output.sheetLabel = true
+    p.settings.paper.margins = { left: 7, right: 11, top: 5, bottom: 0 }
+    const saved = parseProject(JSON.parse(JSON.stringify(p)))
+    const plan = planned(saved)
+    expect(plan.sheets).toHaveLength(1)
+    expect(sheetLabel(saved, plan, 0)).toContain('Mixed sizes')
+    const { slots } = plan.sheets[0]
+    expect(slots.map(s => [s.circles.inner, s.circles.outer])).toEqual([[58, 70], [58, 70], [44, 53], [44, 53]])
+    for (const [i, slot] of slots.entries()) {
+      const radius = slot.circles.outer / 2 + 1.56
+      expect(slot.x - radius).toBeGreaterThanOrEqual(7 - 1e-8)
+      expect(slot.x + radius).toBeLessThanOrEqual(plan.width - 11 + 1e-8)
+      expect(slot.y - radius).toBeGreaterThanOrEqual(5 - 1e-8)
+      expect(slot.y + radius).toBeLessThanOrEqual(plan.height - 6 + 1e-8)
+      for (const other of slots.slice(0, i)) {
+        expect(Math.hypot(slot.x - other.x, slot.y - other.y)).toBeGreaterThanOrEqual(
+          radius + other.circles.outer / 2 + 1.56 + p.settings.layout.gap - 1e-8,
+        )
+      }
+    }
+    p.settings.layout.perSheet = 3
+    expect(planned(p).sheets.map(sheet => sheet.slots.length)).toEqual([3, 1])
+    p.settings.layout.mixing = 'separate'
+    expect(planned(p).sheets.map(sheet => [...new Set(sheet.slots.map(slot => slot.designId))])).toEqual([['a'], ['b']])
+    p.designs[1].circles.outer = 57
+    expect(() => parseProject(p)).toThrow('Artwork')
+  })
+
   it('keeps print units exact and image corners inside or filling the selected circle', () => {
     expect(mmToPt(25.4)).toBe(72)
     expect(mmToPixels(25.4, 300)).toBe(300)

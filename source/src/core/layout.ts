@@ -1,10 +1,10 @@
-import { LIMITS, type Project } from './model'
+import { designCircles, LIMITS, type CircleSettings, type Design, type Project } from './model'
 import { validateProject } from './validation'
 
 export interface Point { x: number; y: number }
-export interface Slot extends Point { designId: string }
+export interface Slot extends Point { designId: string; circles: CircleSettings }
 export interface Sheet { slots: Slot[] }
-export interface SheetPlan { width: number; height: number; capacity: number; perSheet: number; arrangement: string; centers: Point[]; sheets: Sheet[] }
+export interface SheetPlan { width: number; height: number; capacity: number; perSheet: number; arrangement: string; centers: Point[]; sheets: Sheet[]; variableCapacity?: boolean }
 export type PlanResult = { ok: true; plan: SheetPlan } | { ok: false; error: string }
 const EPS = 1e-8
 
@@ -26,27 +26,114 @@ function centers(w: number, h: number, d: number, gap: number, stagger: boolean,
 }
 
 export function remainingSheetSlots(plan: SheetPlan, totalCopies: number): number {
-  if (plan.perSheet <= 0) return 0
+  if (plan.variableCapacity || plan.perSheet <= 0) return 0
   if (totalCopies <= 0) return plan.perSheet
   return (plan.perSheet - (totalCopies % plan.perSheet)) % plan.perSheet
+}
+
+type Entry = { design: Design; diameter: number }
+type Row = { start: number; height: number; used: number }
+
+function packMixed(project: Project, entries: Entry[], across: number, down: number, columns: boolean): Sheet[] | undefined {
+  const { paper, layout } = project.settings
+  const limit = layout.perSheet ?? LIMITS.slots
+  const pages: { sheet: Sheet; rows: Row[]; bottom: number }[] = []
+  for (const { design, diameter } of entries) {
+    const circles = designCircles(project.settings, design)
+    // Smaller artwork can use the space left on earlier sheets.
+    let pageIndex = 0
+    for (let i = 0; i < design.quantity; i++) {
+      let row: Row | undefined
+      while (pageIndex < pages.length) {
+        const page = pages[pageIndex]
+        if (page.sheet.slots.length < limit) {
+          row = page.rows.find(r => r.used + diameter <= across + EPS)
+          if (row || page.bottom + diameter <= down + EPS) break
+        }
+        pageIndex++
+      }
+      if (pageIndex === pages.length) {
+        if (pages.length >= LIMITS.pages) return
+        pages.push({ sheet: { slots: [] }, rows: [], bottom: 0 })
+      }
+      const page = pages[pageIndex]
+      if (!row) {
+        row = { start: page.bottom, height: diameter, used: 0 }
+        page.rows.push(row)
+        page.bottom += diameter + layout.gap
+      }
+      const u = row.used + diameter / 2
+      const v = row.start + row.height / 2
+      page.sheet.slots.push({ designId: design.id, circles,
+        x: paper.margins.left + (columns ? v : u), y: paper.margins.top + (columns ? u : v) })
+      row.used += diameter + layout.gap
+    }
+  }
+  return pages.map(page => page.sheet)
+}
+
+export function sheetLabel(project: Project, plan: SheetPlan, index: number): string {
+  const sizes = new Set(plan.sheets[index].slots.map(({ circles }) => `${circles.inner}/${circles.outer}`))
+  const size = sizes.size === 1 ? `${[...sizes][0]} mm` : 'Mixed sizes'
+  return `${project.name || 'dfCuts'} · Sheet ${index + 1}/${plan.sheets.length} · ${size} · 100%`
 }
 
 export function buildSheetPlan(project: Project): PlanResult {
   const issues = validateProject(project)
   if (issues.length) return { ok: false, error: issues[0] }
   try {
-    const { circles, paper, layout, output } = project.settings
+    const { paper, layout, output } = project.settings
     // All printed guides have a 0.12 mm stroke. Crosshairs extend up to 1.5 mm beyond the cut radius.
-    const diameter = Math.max(
+    const footprint = (circles: CircleSettings) => Math.max(
       circles.outer,
       output.guides.crosshairs ? circles.outer + 3.12 : 0,
       output.guides.outer ? circles.outer + 0.12 : 0,
       output.guides.inner ? circles.inner + 0.12 : 0,
       output.guides.safe ? circles.inner - 2 * circles.safeInset + 0.12 : 0
     )
+    const entries = project.designs.filter(d => d.quantity > 0)
+      .map(design => ({ design, diameter: footprint(designCircles(project.settings, design)) }))
+    const diameter = entries[0]?.diameter ?? footprint(project.settings.circles)
     const bottomMargin = output.sheetLabel && output.format !== 'pins' ? Math.max(paper.margins.bottom, 6) : paper.margins.bottom
     const portrait = [Math.min(paper.width, paper.height), Math.max(paper.width, paper.height)]
     const dimensions = paper.orientation === 'auto' ? [portrait, [...portrait].reverse()] : [paper.orientation === 'portrait' ? portrait : [...portrait].reverse()]
+    if (entries.some(entry => entry.diameter !== diameter)) {
+      const sorted = [...entries].sort((a, b) => b.diameter - a.diameter)
+      let best: SheetPlan | undefined
+      let fitsPaper = false
+      for (const [width, height] of dimensions) {
+        const w = width - paper.margins.left - paper.margins.right
+        const h = height - paper.margins.top - bottomMargin
+        if (sorted[0].diameter > Math.min(w, h) + EPS) continue
+        fitsPaper = true
+        const consider = (sheets: Sheet[], arrangement: string) => {
+          if (best && best.sheets.length <= sheets.length) return
+          const perSheet = Math.max(...sheets.map(sheet => sheet.slots.length))
+          best = { width, height, sheets, perSheet, capacity: perSheet, centers: [], arrangement, variableCapacity: true }
+        }
+        if (layout.mixing === 'separate') {
+          const sheets: Sheet[] = []
+          for (const { design } of entries) {
+            const result = buildSheetPlan({
+              ...project, designs: [design],
+              settings: { ...project.settings, paper: { ...paper, orientation: width <= height ? 'portrait' : 'landscape' } },
+            })
+            if (!result.ok || sheets.length + result.plan.sheets.length > LIMITS.pages) break
+            sheets.push(...result.plan.sheets)
+            if (design === entries[entries.length - 1].design) consider(sheets, 'Separate sizes')
+          }
+        } else {
+          for (const columns of layout.arrangement === 'grid' ? [false] : [false, true]) {
+            const sheets = packMixed(project, sorted, columns ? h : w, columns ? w : h, columns)
+            if (sheets) consider(sheets, columns ? 'Mixed columns' : 'Mixed rows')
+          }
+        }
+      }
+      if (best) return { ok: true, plan: best }
+      return { ok: false, error: fitsPaper
+        ? 'This job exceeds the layout limits. Split it into smaller projects.'
+        : 'An artwork does not fit inside the paper margins. Increase the paper or reduce its cut diameter or margins.' }
+    }
     let best: { points: Point[]; width: number; height: number; label: string } | undefined
     for (const [width, height] of dimensions) {
       const w = width - paper.margins.left - paper.margins.right
@@ -80,7 +167,7 @@ export function buildSheetPlan(project: Project): PlanResult {
       if (layout.mixing === 'separate') sheet = undefined
       for (let i = 0; i < design.quantity; i++) {
         if (!sheet || sheet.slots.length === perSheet) { sheet = { slots: [] }; sheets.push(sheet) }
-        sheet.slots.push({ ...best.points[sheet.slots.length], designId: design.id })
+        sheet.slots.push({ ...best.points[sheet.slots.length], designId: design.id, circles: designCircles(project.settings, design) })
       }
     }
     return { ok: true, plan: { width: best.width, height: best.height, arrangement: best.label, capacity: best.points.length, perSheet, centers: best.points, sheets } }

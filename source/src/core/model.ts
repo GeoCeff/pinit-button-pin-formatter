@@ -23,8 +23,12 @@ export interface ExportSettings { format: 'pdf' | 'png' | 'jpg' | 'pins'; color:
 export interface Settings { circles: CircleSettings; paper: PaperSettings; layout: LayoutSettings; output: ExportSettings }
 export interface Asset { id: string; path: string; kind: 'png' | 'jpg' | 'webp'; width: number; height: number }
 export interface ImageTransform { mmPerPixel: number; x: number; y: number; rotation: number; flipX?: boolean; flipY?: boolean }
-export interface Design { id: string; name: string; assetId: string; quantity: number; fit: FitMode; transform: ImageTransform; fill: string }
+export interface Design { id: string; name: string; assetId: string; quantity: number; circles?: CircleSettings; fit: FitMode; transform: ImageTransform; fill: string }
 export interface Project { version: 1; id: string; name: string; revision: number; settings: Settings; assets: Asset[]; designs: Design[] }
+export const designCircles = (settings: Settings, design?: Design): CircleSettings => design?.circles ?? settings.circles
+export function validCircles({ inner, outer, safeInset }: CircleSettings): boolean {
+  return [inner, outer, safeInset].every(Number.isFinite) && inner >= 0.1 && outer >= inner && outer <= 2000 && safeInset >= 0 && safeInset < inner / 2
+}
 export interface Preset { name: string; settings: Settings }
 export const LIMITS = { assets: 500, designs: 500, copies: 100_000, pages: 1000, slots: 10_000, pixels: 40_000_000, rasterBytes: 256 * 1024 * 1024, fileBytes: 50 * 1024 * 1024, projectBytes: 4 * 1024 * 1024 }
 export const defaultSettings = (): Settings => ({

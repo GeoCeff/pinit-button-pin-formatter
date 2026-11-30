@@ -4,7 +4,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
 import sharp from 'sharp'
-import { LIMITS, mmToPixels, newProject, pinExportFilename, type Preset, type Project } from '../src/core/model'
+import { designCircles, LIMITS, mmToPixels, newProject, pinExportFilename, type Preset, type Project } from '../src/core/model'
 import { parseProject } from '../src/core/validation'
 import { buildSheetPlan, type SheetPlan } from '../src/core/layout'
 import { checkExportSize } from '../src/render/spec'
@@ -524,7 +524,7 @@ function register(): void {
       } else if (format === 'pins') {
         const info = await sharp(buffer, { limitInputPixels: LIMITS.rasterBytes / 4 }).metadata()
         const dpi = active.project.settings.output.dpi
-        const expectedPx = Math.max(1, mmToPixels(active.project.settings.circles.outer, dpi))
+        const expectedPx = Math.max(1, mmToPixels(designCircles(active.project.settings, activeDesigns[active.files.size]).outer, dpi))
         if (info.format !== 'png' || info.width !== expectedPx || info.height !== expectedPx || !info.density || Math.abs(info.density - dpi) > 1) {
           throw new Error('Raster verification failed: pin size or resolution metadata changed.')
         }

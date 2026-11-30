@@ -1,5 +1,6 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
-import { CENTER_GUIDE_COLORS, centerGuide, mmToPixels, mmToPt, pinExportFilename } from '../core/model'
+import { CENTER_GUIDE_COLORS, centerGuide, designCircles, mmToPixels, mmToPt, pinExportFilename } from '../core/model'
+import { sheetLabel } from '../core/layout'
 import { checkExportSize, type RenderSpec } from './spec'
 import { drawArtwork, drawGuides, drawSheetLabel } from './canvas'
 import { setJpgDensity, setPngDensity } from './density'
@@ -23,13 +24,14 @@ async function publish(name: string, bytes: Uint8Array): Promise<void> {
 async function run({ spec, sources }: Start): Promise<void> {
   checkExportSize(spec)
   const { project, plan } = spec
-  const { circles, output } = project.settings
+  const { output } = project.settings
   const designs = project.designs.filter(d => d.quantity > 0)
-  const tileSize = Math.max(1, mmToPixels(circles.outer, output.dpi))
 
   if (output.format === 'pins') {
     for (let i = 0; i < designs.length; i++) {
       const design = designs[i]
+      const circles = designCircles(project.settings, design)
+      const tileSize = Math.max(1, mmToPixels(circles.outer, output.dpi))
       const asset = project.assets.find(a => a.id === design.assetId)!
       if (!sources[asset.id]) throw new Error(`Missing artwork for ${design.name}. Relink it before export.`)
       const source = await createImageBitmap(await (await fetch(sources[asset.id])).blob())
@@ -60,6 +62,8 @@ async function run({ spec, sources }: Start): Promise<void> {
 
   for (let i = 0; i < designs.length; i++) {
     const design = designs[i]
+    const circles = designCircles(project.settings, design)
+    const tileSize = Math.max(1, mmToPixels(circles.outer, output.dpi))
     const asset = project.assets.find(a => a.id === design.assetId)!
     if (!sources[asset.id]) throw new Error(`Missing artwork for ${design.name}. Relink it before export.`)
     const source = await createImageBitmap(await (await fetch(sources[asset.id])).blob())
@@ -80,10 +84,11 @@ async function run({ spec, sources }: Start): Promise<void> {
   }
 
   for (let i = 0; i < plan.sheets.length; i++) {
-    const label = `${project.name || 'dfCuts'} · Sheet ${i + 1}/${plan.sheets.length} · ${circles.inner}/${circles.outer} mm · 100%`
+    const label = sheetLabel(project, plan, i)
     if (pdf) {
       const page = pdf.addPage([mmToPt(plan.width), mmToPt(plan.height)])
       for (const slot of plan.sheets[i].slots) {
+        const { circles } = slot
         page.drawImage(embedded.get(slot.designId)!, {
           x: mmToPt(slot.x - circles.outer / 2),
           y: mmToPt(plan.height - slot.y - circles.outer / 2),
@@ -160,6 +165,7 @@ async function run({ spec, sources }: Start): Promise<void> {
       ctx.fillRect(0, 0, canvas.width, canvas.height)
       ctx.scale(canvas.width / plan.width, canvas.height / plan.height)
       for (const slot of plan.sheets[i].slots) {
+        const { circles } = slot
         ctx.drawImage(tiles.get(slot.designId)!, slot.x - circles.outer / 2, slot.y - circles.outer / 2, circles.outer, circles.outer)
         ctx.save()
         ctx.translate(slot.x, slot.y)

@@ -12,6 +12,24 @@ function sampleImport(id: string, name: string, suggestedFill = '#112233'): Impo
 }
 
 describe('project history and batch actions', () => {
+  it('edits one artwork size and uses it for fitting, undo and reset', () => {
+    let state = createHistory()
+    state = historyReducer(state, { type: 'import', images: [sampleImport('a1', 'Pin A'), sampleImport('a2', 'Pin B')] })
+    state = historyReducer(state, { type: 'applyFitAll', mode: 'bleed' })
+    const [first, second] = state.present.designs
+    state = historyReducer(state, { type: 'designCircles', id: second.id, circles: { inner: 58, outer: 70, safeInset: 2.5 } })
+    expect(state.present.designs[0]).toBe(first)
+    expect(state.present.designs[1].transform.mmPerPixel).toBeCloseTo(70 / 800)
+    state = historyReducer(state, { type: 'undo' })
+    expect(state.present.designs[1]).toBe(second)
+    state = historyReducer(state, { type: 'redo' })
+    state = historyReducer(state, { type: 'applyFitAll', mode: 'fill' })
+    expect(state.present.designs.map(d => d.transform.mmPerPixel)).toEqual([44 / 800, 58 / 800])
+    state = historyReducer(state, { type: 'designCircles', id: second.id, circles: undefined })
+    expect(state.present.designs[1].circles).toBeUndefined()
+    expect(state.present.designs[1].transform.mmPerPixel).toBeCloseTo(44 / 800)
+  })
+
   it('tracks undo/redo accurately without colliding revisions on divergent edits', () => {
     let state = createHistory()
     const savedRev = state.present.revision

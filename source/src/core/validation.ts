@@ -1,4 +1,4 @@
-import { CENTER_GUIDE_COLORS, LIMITS, type Project } from './model'
+import { CENTER_GUIDE_COLORS, LIMITS, validCircles, type CircleSettings, type Project } from './model'
 
 const id = /^[a-zA-Z0-9-]{1,80}$/
 const validId = (x: unknown): x is string => typeof x === 'string' && id.test(x)
@@ -17,7 +17,7 @@ export function validateProject(value: unknown): string[] {
   if (!validId(p.id) || !text(p.name) || !integer(p.revision, 0, Number.MAX_SAFE_INTEGER)) issues.push('Invalid project identity or revision.')
   if (!object(p.settings)) return [...issues, 'Project settings are missing.']
   const { circles: c, paper: paper, layout: l, output: e } = p.settings
-  if (!object(c) || !number(c.inner, 0.1) || !number(c.outer, 0.1) || c.outer < c.inner || !number(c.safeInset, 0) || c.safeInset >= c.inner / 2) issues.push('Circles: enter positive diameters, cut ≥ face, and a safe inset smaller than the face radius.')
+  if (!object(c) || !validCircles(c as unknown as CircleSettings)) issues.push('Circles: enter positive diameters, cut ≥ face, and a safe inset smaller than the face radius.')
   if (!object(paper) || !number(paper.width, 1) || !number(paper.height, 1) || !oneOf(paper.orientation, ['auto', 'portrait', 'landscape']) || !text(paper.description) || !object(paper.margins) || !['top','right','bottom','left'].every(k => number(paper.margins[k], 0))) issues.push('Paper: enter finite dimensions from 1–2000 mm and nonnegative margins.')
   if (!object(l) || !oneOf(l.arrangement, ['auto','grid','staggered']) || !number(l.gap, 0) || !oneOf(l.mixing, ['mixed','separate']) || !(l.perSheet === null || integer(l.perSheet, 1, LIMITS.slots))) issues.push('Layout: use a nonnegative gap and a whole-number sheet limit from 1–10,000.')
   if (!object(e) || !oneOf(e.format, ['pdf','png','jpg','pins']) || !oneOf(e.color, ['rgb','cmyk']) || !integer(e.dpi, 1, 2400) || !number(e.quality, 1, 100) || !object(e.guides) || !['inner','outer','safe'].every(k => typeof e.guides[k] === 'boolean') || !optionalBool(e.guides.center) || (e.guides.centerColor !== undefined && !oneOf(e.guides.centerColor, Object.keys(CENTER_GUIDE_COLORS))) || !optionalBool(e.guides.crosshairs) || !optionalBool(e.sheetLabel) || !(e.profile === null || (typeof e.profile === 'string' && id.test(e.profile))) || !oneOf(e.intent, [0,1,2,3])) issues.push('Export: check format, color, profile, whole-number DPI (1–2400), quality (1–100) and guides.')
@@ -31,7 +31,13 @@ export function validateProject(value: unknown): string[] {
   let total = 0
   for (const d of p.designs) {
     if (!object(d) || !validId(d.id) || designs.has(d.id) || !assets.has(d.assetId) || !text(d.name) || !integer(d.quantity, 0, LIMITS.copies) || !oneOf(d.fit, ['safe','contain','fill','bleed','manual']) || typeof d.fill !== 'string' || !/^#[\da-f]{6}$/i.test(d.fill) || !object(d.transform) || !number(d.transform.mmPerPixel, 0.000001, 2000) || !number(d.transform.x, -10000, 10000) || !number(d.transform.y, -10000, 10000) || !number(d.transform.rotation, -36000, 36000) || !optionalBool(d.transform.flipX) || !optionalBool(d.transform.flipY)) issues.push('Invalid design: check image, quantity, fill and finite transform values.')
-    else { designs.add(d.id); total += d.quantity }
+    else {
+      designs.add(d.id)
+      total += d.quantity
+      if (d.circles !== undefined && (!object(d.circles) || !validCircles(d.circles as unknown as CircleSettings))) {
+        issues.push(`Artwork “${d.name}”: enter positive diameters, cut ≥ face, and a safe inset smaller than the face radius.`)
+      }
+    }
   }
   if (total > LIMITS.copies) issues.push('A project supports at most 100,000 copies. Split this order into jobs.')
   return [...new Set(issues)]

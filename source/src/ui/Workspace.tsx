@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Component as AppleColorPicker } from '@/components/ui/apple-color-picker'
-import { effectivePpi, type Asset, type Design, type FitMode } from '../core/model'
-import { NumberField, SelectField } from './controls'
+import { effectivePpi, type Asset, type CircleSettings, type Design, type FitMode } from '../core/model'
+import { Check, NumberField, SelectField } from './controls'
 import { Icon } from './Icon'
 
 function normalizeAngle(deg: number): number {
@@ -235,6 +235,8 @@ export function ArtworkLibrary({
 
 export function ArtworkControls({
   design,
+  circles,
+  onSizeChange,
   asset,
   onChange,
   onFit,
@@ -245,6 +247,8 @@ export function ArtworkControls({
   ioBusy,
 }: {
   design: Design
+  circles: CircleSettings
+  onSizeChange: (circles: CircleSettings | undefined, field?: keyof CircleSettings) => void
   asset: Asset
   onChange: (patch: Partial<Design>, coalesceKey?: string) => void
   onFit: (mode: Exclude<FitMode, 'manual'>) => void
@@ -267,6 +271,23 @@ export function ArtworkControls({
           Replace
         </button>
       </div>
+
+      <section className="inspector-section">
+        <h3>Pin dimensions</h3>
+        <Check label="Use custom pin dimensions" checked={!!design.circles} onChange={custom => onSizeChange(custom ? { ...circles } : undefined)} />
+        {design.circles ? (
+          <>
+            <NumberField label="Artwork face diameter" unit="mm" min={0.1} max={2000} step={0.1} value={circles.inner}
+              onChange={inner => onSizeChange({ ...circles, inner }, 'inner')} />
+            <NumberField label="Artwork cut diameter" unit="mm" min={0.1} max={2000} step={0.1} value={circles.outer}
+              error={circles.outer < circles.inner ? 'Cut diameter must be at least the face diameter.' : undefined}
+              onChange={outer => onSizeChange({ ...circles, outer }, 'outer')} />
+            <NumberField label="Artwork safe inset" unit="mm" min={0} max={1000} step={0.1} value={circles.safeInset}
+              error={circles.safeInset >= circles.inner / 2 ? 'Safe inset must be smaller than the face radius.' : undefined}
+              onChange={safeInset => onSizeChange({ ...circles, safeInset }, 'safeInset')} />
+          </>
+        ) : <p className="hint">Uses the default pin dimensions from Sheet setup.</p>}
+      </section>
 
       <section className="inspector-section">
         <h3>Position & size</h3>

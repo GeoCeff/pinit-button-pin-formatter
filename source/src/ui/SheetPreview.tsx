@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef } from 'react'
+import { sheetLabel } from '../core/layout'
 import type { RenderSpec } from '../render/spec'
 import { drawArtwork, drawGuides, drawSheetLabel } from '../render/canvas'
 
@@ -37,19 +38,18 @@ export const SheetPreview = memo(function SheetPreview({
       ctx.save()
       ctx.translate(slot.x, slot.y)
       const image = images[asset.id]
-      if (image) drawArtwork(ctx, image, design, project.settings.circles, asset.width, asset.height)
+      if (image) drawArtwork(ctx, image, design, slot.circles, asset.width, asset.height)
       else {
         ctx.fillStyle = '#e8e3da'
         ctx.beginPath()
-        ctx.arc(0, 0, project.settings.circles.outer / 2, 0, Math.PI * 2)
+        ctx.arc(0, 0, slot.circles.outer / 2, 0, Math.PI * 2)
         ctx.fill()
       }
-      drawGuides(ctx, project.settings.circles, project.settings.output.guides)
+      drawGuides(ctx, slot.circles, project.settings.output.guides)
       ctx.restore()
     }
     if (project.settings.output.sheetLabel && project.settings.output.format !== 'pins') {
-      const { circles } = project.settings
-      const label = `${project.name || 'dfCuts'} · Sheet ${sheetIndex + 1}/${plan.sheets.length} · ${circles.inner}/${circles.outer} mm · 100%`
+      const label = sheetLabel(project, plan, sheetIndex)
       drawSheetLabel(ctx, plan.width, plan.height, label)
     }
   }, [spec, page, images, sheet, sheetIndex, project, plan])
@@ -60,8 +60,7 @@ export const SheetPreview = memo(function SheetPreview({
     if (!rect.width || !rect.height) return
     const mmX = (event.clientX - rect.left) * plan.width / rect.width
     const mmY = (event.clientY - rect.top) * plan.height / rect.height
-    const radius = project.settings.circles.outer / 2
-    const hit = sheet.slots.find(slot => Math.hypot(mmX - slot.x, mmY - slot.y) <= radius)
+    const hit = sheet.slots.find(slot => Math.hypot(mmX - slot.x, mmY - slot.y) <= slot.circles.outer / 2)
     if (hit) onSelectDesign(hit.designId)
   }
 
