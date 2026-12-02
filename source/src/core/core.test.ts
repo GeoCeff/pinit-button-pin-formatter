@@ -60,6 +60,45 @@ describe('physical geometry and fit', () => {
     expect(() => parseProject(p)).toThrow('Artwork')
   })
 
+  it('fits a mixed-size order on one sheet by nesting circles between rows', () => {
+    const p = order()
+    p.settings.paper.orientation = 'portrait'
+    p.settings.paper.width = 100
+    p.settings.paper.height = 102
+    p.settings.layout.gap = 0.5
+    p.settings.output.guides.outer = true
+    p.settings.circles = { inner: 16, outer: 21, safeInset: 2 }
+    p.designs[0].quantity = 1
+    p.designs[1].quantity = 8
+    p.designs[1].circles = { inner: 16, outer: 20, safeInset: 2 }
+    p.designs.push({ ...p.designs[1], id: 'c' })
+    p.settings.layout.arrangement = 'grid'
+    expect(planned(p).sheets).toHaveLength(2)
+
+    for (const arrangement of ['auto', 'staggered'] as const) {
+      p.settings.layout.arrangement = arrangement
+      const plan = planned(p)
+      expect(plan.sheets).toHaveLength(1)
+      expect(plan.arrangement).toContain('staggered')
+      const { slots } = plan.sheets[0]
+      expect(slots.filter(slot => slot.designId === 'a')).toHaveLength(1)
+      expect(slots.filter(slot => slot.designId === 'b')).toHaveLength(8)
+      expect(slots.filter(slot => slot.designId === 'c')).toHaveLength(8)
+      for (const [index, slot] of slots.entries()) {
+        const radius = slot.circles.outer / 2 + 0.06
+        expect(slot.x - radius).toBeGreaterThanOrEqual(-1e-8)
+        expect(slot.x + radius).toBeLessThanOrEqual(plan.width + 1e-8)
+        expect(slot.y - radius).toBeGreaterThanOrEqual(-1e-8)
+        expect(slot.y + radius).toBeLessThanOrEqual(plan.height + 1e-8)
+        for (const other of slots.slice(0, index)) {
+          expect(Math.hypot(slot.x - other.x, slot.y - other.y)).toBeGreaterThanOrEqual(
+            radius + other.circles.outer / 2 + 0.06 + p.settings.layout.gap - 1e-8,
+          )
+        }
+      }
+    }
+  })
+
   it('keeps print units exact and image corners inside or filling the selected circle', () => {
     expect(mmToPt(25.4)).toBe(72)
     expect(mmToPixels(25.4, 300)).toBe(300)

@@ -72,6 +72,79 @@ function packMixed(project: Project, entries: Entry[], across: number, down: num
   return pages.map(page => page.sheet)
 }
 
+type Footprint = { u: number; v: number; radius: number }
+
+function packStaggeredMixed(project: Project, entries: Entry[], across: number, down: number, columns: boolean, parity: number): Sheet[] | undefined {
+  const { paper, layout } = project.settings
+  const limit = layout.perSheet ?? LIMITS.slots
+  const binWidth = entries[0].diameter + layout.gap
+  const pages: { sheet: Sheet; bins: Map<number, Footprint[]> }[] = []
+  const remaining = entries.map(({ design }) => design.quantity)
+
+  while (remaining.some(count => count > 0)) {
+    if (pages.length >= LIMITS.pages) return
+    const page = { sheet: { slots: [] as Slot[] }, bins: new Map<number, Footprint[]>() }
+    pages.push(page)
+
+    let row = parity
+    let previousDiameter = 0
+    let nextColumn = 0
+    let emptyRows = 0
+    let placedInRow = false
+    for (const [index, { design, diameter }] of entries.entries()) {
+      if (remaining[index] === 0) continue
+      if (page.sheet.slots.length === limit) break
+      const circles = designCircles(project.settings, design)
+      const radius = diameter / 2
+      const pitch = diameter + layout.gap
+      if (diameter !== previousDiameter) {
+        row = parity
+        nextColumn = 0
+        emptyRows = 0
+        placedInRow = false
+        previousDiameter = diameter
+      }
+
+      // Alternate the horizontal offset so a circle can nest between its neighbors.
+      // Start each size at the top and lower it onto the existing circle contours.
+      while (emptyRows < 2 && remaining[index] > 0 && page.sheet.slots.length < limit) {
+        const shift = row % 2 ? pitch / 2 : 0
+        const u = radius + shift + nextColumn * pitch
+        if (u + radius > across + EPS) {
+          emptyRows = placedInRow ? 0 : emptyRows + 1
+          placedInRow = false
+          nextColumn = 0
+          row++
+          continue
+        }
+        nextColumn++
+        let v = radius
+        const bin = Math.floor(u / binWidth)
+        // The largest possible center clearance is one bin width.
+        for (let neighbor = bin - 1; neighbor <= bin + 1; neighbor++) {
+          for (const other of page.bins.get(neighbor) ?? []) {
+            const clearance = radius + other.radius + layout.gap
+            const du = Math.abs(u - other.u)
+            if (du < clearance - EPS) {
+              v = Math.max(v, other.v + Math.sqrt(clearance ** 2 - du ** 2))
+            }
+          }
+        }
+        if (v + radius > down + EPS) continue
+        const footprint = { u, v, radius }
+        const bucket = page.bins.get(bin)
+        if (bucket) bucket.push(footprint)
+        else page.bins.set(bin, [footprint])
+        page.sheet.slots.push({ designId: design.id, circles,
+          x: paper.margins.left + (columns ? v : u), y: paper.margins.top + (columns ? u : v) })
+        remaining[index]--
+        placedInRow = true
+      }
+    }
+  }
+  return pages.map(page => page.sheet)
+}
+
 export function sheetLabel(project: Project, plan: SheetPlan, index: number): string {
   const sizes = new Set(plan.sheets[index].slots.map(({ circles }) => `${circles.inner}/${circles.outer}`))
   const size = sizes.size === 1 ? `${[...sizes][0]} mm` : 'Mixed sizes'
@@ -100,6 +173,7 @@ export function buildSheetPlan(project: Project): PlanResult {
     if (entries.some(entry => entry.diameter !== diameter)) {
       const sorted = [...entries].sort((a, b) => b.diameter - a.diameter)
       let best: SheetPlan | undefined
+      let bestArea = Infinity
       let fitsPaper = false
       for (const [width, height] of dimensions) {
         const w = width - paper.margins.left - paper.margins.right
@@ -107,8 +181,21 @@ export function buildSheetPlan(project: Project): PlanResult {
         if (sorted[0].diameter > Math.min(w, h) + EPS) continue
         fitsPaper = true
         const consider = (sheets: Sheet[], arrangement: string) => {
-          if (best && best.sheets.length <= sheets.length) return
+          if (best && best.sheets.length < sheets.length) return
+          if (best?.sheets.length === sheets.length && (layout.mixing === 'separate' || layout.arrangement === 'grid')) return
+          const area = sheets.reduce((sum, { slots }) => {
+            let right = 0
+            let bottom = 0
+            for (const slot of slots) {
+              const radius = footprint(slot.circles) / 2
+              right = Math.max(right, slot.x - paper.margins.left + radius)
+              bottom = Math.max(bottom, slot.y - paper.margins.top + radius)
+            }
+            return sum + right * bottom
+          }, 0)
+          if (best?.sheets.length === sheets.length && bestArea <= area + EPS) return
           const perSheet = Math.max(...sheets.map(sheet => sheet.slots.length))
+          bestArea = area
           best = { width, height, sheets, perSheet, capacity: perSheet, centers: [], arrangement, variableCapacity: true }
         }
         if (layout.mixing === 'separate') {
@@ -126,6 +213,12 @@ export function buildSheetPlan(project: Project): PlanResult {
           for (const columns of layout.arrangement === 'grid' ? [false] : [false, true]) {
             const sheets = packMixed(project, sorted, columns ? h : w, columns ? w : h, columns)
             if (sheets) consider(sheets, columns ? 'Mixed columns' : 'Mixed rows')
+            if (layout.arrangement !== 'grid') {
+              for (const parity of [0, 1]) {
+                const staggered = packStaggeredMixed(project, sorted, columns ? h : w, columns ? w : h, columns, parity)
+                if (staggered) consider(staggered, columns ? 'Mixed staggered columns' : 'Mixed staggered rows')
+              }
+            }
           }
         }
       }
