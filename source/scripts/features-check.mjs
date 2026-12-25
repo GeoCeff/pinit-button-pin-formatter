@@ -114,6 +114,24 @@ try {
   await page.getByRole('button', { name: 'Apply', exact: true }).click()
   await expect(page.locator('.layout-summary strong').first()).toHaveText('9')
 
+  // Separate mode fills each design's own sheet: 3 designs × 3 copies → 3 full sheets, undone in one step.
+  await page.getByRole('button', { name: 'Sheet', exact: true }).click()
+  await page.getByLabel('Design mixing', { exact: true }).selectOption('separate')
+  await expect(page.getByLabel('Sheet 1 of 3', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
+  await page.getByRole('button', { name: /Fill 45 empty slots/ }).first().click()
+  await expect(page.locator('.layout-summary strong').first()).toHaveText('54')
+  await expect(page.getByLabel('Sheet 1 of 3', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Fill \d+ empty slots?/ })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(page.locator('.layout-summary strong').first()).toHaveText('9')
+  await expect(page.getByRole('button', { name: /Fill 45 empty slots/ }).first()).toBeVisible()
+  await page.getByRole('button', { name: 'Sheet', exact: true }).click()
+  await page.getByLabel('Design mixing', { exact: true }).selectOption('mixed')
+  await expect(page.getByLabel('Sheet 1 of 1', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
+  console.log('step 4a: separate-sheet fill + single undo ok')
+
   // Fill remaining 9 empty slots to reach full A4 sheet (18).
   await page.getByRole('button', { name: /Fill 9 empty slots/ }).first().click()
   await expect(page.locator('.layout-summary strong').first()).toHaveText('18')
@@ -243,7 +261,7 @@ try {
 
   assert.deepEqual(errors, [])
   await page.evaluate(() => window.desktop.setDirty(false))
-  console.log(JSON.stringify({ passed: true, checks: ['help about & shortcuts tab', 'folder & webp import', 'bleed fit', 'flip H + eyedropper on flipped artwork', 'undo/redo shortcuts', 'duplicate & batch fit/copies/fill-sheet', 'sheet preview click-to-select', 'independent dimensions on one sheet', 'mixed-size pin PNG and sheet PDF exports', 'calibration sheet PDF', 'recent projects'] }, null, 2))
+  console.log(JSON.stringify({ passed: true, checks: ['help about & shortcuts tab', 'folder & webp import', 'bleed fit', 'flip H + eyedropper on flipped artwork', 'undo/redo shortcuts', 'duplicate & batch fit/copies/fill-sheet', 'separate-sheet fill & single undo','sheet preview click-to-select', 'independent dimensions on one sheet', 'mixed-size pin PNG and sheet PDF exports', 'calibration sheet PDF', 'recent projects'] }, null, 2))
 } catch (error) {
   if (page) await page.screenshot({ animations: 'disabled', path: path.join(captures, 'features-failure.png') }).catch(() => {})
   throw error

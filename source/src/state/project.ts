@@ -1,4 +1,4 @@
-import { designCircles, validCircles, fitImage, newProject, type Design, type FitMode, type Project, type Settings } from '../core/model'
+import { designCircles, validCircles, fitImage, LIMITS, newProject, type Design, type FitMode, type Project, type Settings } from '../core/model'
 import type { Imported } from '../bridge'
 
 export type Action =
@@ -16,6 +16,7 @@ export type Action =
   | { type: 'applySuggestedFills'; fills: Record<string, string> }
   | { type: 'setQuantityAll'; quantity: number }
   | { type: 'fillRemaining'; remaining: number; designId?: string }
+  | { type: 'fillSeparateSheets'; perSheet: number }
   | { type: 'removeZeroCopies' }
 
 export type HistoryAction =
@@ -34,6 +35,14 @@ export interface HistoryState {
 
 const MAX_HISTORY = 50
 const COALESCE_MS = 450
+
+const isPositiveInteger = (n: number) => Number.isSafeInteger(n) && n > 0
+
+/** Fill actions apply completely or not at all; they never produce quantities that fail validation. */
+function withinCopyLimit(designs: Design[]): boolean {
+  return designs.every(d => Number.isSafeInteger(d.quantity) && d.quantity >= 0)
+    && designs.reduce((sum, d) => sum + d.quantity, 0) <= LIMITS.copies
+}
 
 function applyAction(state: Project, action: Action): Project {
   let next = state
@@ -133,14 +142,13 @@ function applyAction(state: Project, action: Action): Project {
       next = { ...state, designs: state.designs.map(d => ({ ...d, quantity: action.quantity })) }
       break
     case 'fillRemaining': {
-      if (action.remaining <= 0 || !state.designs.length) return state
+      if (!isPositiveInteger(action.remaining) || !state.designs.length) return state
       if (action.designId) {
         const exists = state.designs.some(d => d.id === action.designId)
         if (!exists) return state
-        next = {
-          ...state,
-          designs: state.designs.map(d => d.id === action.designId ? { ...d, quantity: d.quantity + action.remaining } : d),
-        }
+        const designs = state.designs.map(d => d.id === action.designId ? { ...d, quantity: d.quantity + action.remaining } : d)
+        if (!withinCopyLimit(designs)) return state
+        next = { ...state, designs }
         break
       }
       const activeIndices = state.designs.map((d, i) => d.quantity > 0 ? i : -1).filter(i => i !== -1)
@@ -149,10 +157,19 @@ function applyAction(state: Project, action: Action): Project {
       const extra = action.remaining % targets.length
       const additions = new Map<number, number>()
       targets.forEach((index, pos) => additions.set(index, base + (pos < extra ? 1 : 0)))
-      next = {
-        ...state,
-        designs: state.designs.map((d, i) => additions.has(i) ? { ...d, quantity: d.quantity + additions.get(i)! } : d),
-      }
+      const designs = state.designs.map((d, i) => additions.has(i) ? { ...d, quantity: d.quantity + additions.get(i)! } : d)
+      if (!withinCopyLimit(designs)) return state
+      next = { ...state, designs }
+      break
+    }
+    case 'fillSeparateSheets': {
+      const { perSheet } = action
+      if (!isPositiveInteger(perSheet) || !state.designs.some(d => d.quantity > 0 && d.quantity % perSheet)) return state
+      const designs = state.designs.map(d => d.quantity > 0 && d.quantity % perSheet
+        ? { ...d, quantity: Math.ceil(d.quantity / perSheet) * perSheet }
+        : d)
+      if (!withinCopyLimit(designs)) return state
+      next = { ...state, designs }
       break
     }
     case 'removeZeroCopies': {
