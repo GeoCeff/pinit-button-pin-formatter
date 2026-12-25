@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { defaultSettings, effectivePpi, fitImage, mmToPixels, mmToPt, newProject, pinExportFilename, STARTER_PRESETS, type Project } from './model'
-import { buildSheetPlan, remainingSheetSlots, sheetLabel } from './layout'
+import { defaultSettings, effectivePpi, fitImage, LIMITS, mmToPixels, mmToPt, newProject, pinExportFilename, STARTER_PRESETS, type Project } from './model'
+import { buildSheetPlan, remainingSeparateSlots, remainingSheetSlots, sheetLabel } from './layout'
 import { parseProject, validateProject } from './validation'
 import { checkExportSize } from '../render/spec'
 
@@ -200,6 +200,56 @@ describe('physical geometry and fit', () => {
     expect(ids.filter(id => id === 'b')).toHaveLength(7)
     p.designs.forEach(d => { d.quantity = 0 })
     expect(planned(p).sheets).toEqual([])
+  })
+
+  it('counts empty slots per active design on separate sheets, except when capacity varies', () => {
+    const p = order()
+    p.settings.layout.mixing = 'separate'
+    p.designs.push({ ...p.designs[1], id: 'c' })
+    p.designs.forEach(d => { d.quantity = 3 })
+    expect(planned(p).sheets.map(s => s.slots.length)).toEqual([3, 3, 3])
+    expect(remainingSeparateSlots(planned(p), p.designs)).toBe(45)
+
+    p.designs[0].quantity = 18
+    p.designs[1].quantity = 0
+    expect(remainingSeparateSlots(planned(p), p.designs)).toBe(15)
+    p.settings.layout.perSheet = 10
+    expect(remainingSeparateSlots(planned(p), p.designs)).toBe(2 + 7)
+    p.designs.forEach(d => { d.quantity = 0 })
+    expect(remainingSeparateSlots(planned(p), p.designs)).toBe(0)
+
+    p.designs.forEach(d => { d.quantity = 3 })
+    p.designs[1].circles = { inner: 58, outer: 70, safeInset: 2.5 }
+    const variable = planned(p)
+    expect(variable.variableCapacity).toBe(true)
+    expect(remainingSeparateSlots(variable, p.designs)).toBe(0)
+  })
+
+  it('offers a fill only when completing every sheet stays within the copy limit', () => {
+    const plan = { ...planned(order()), perSheet: 18 }
+    // 100,000 = 18 × 5555 + 10, so the last full sheet that fits ends at 99,990.
+    expect(remainingSheetSlots(plan, 99_989)).toBe(1)
+    expect(remainingSheetSlots(plan, 99_990)).toBe(0)
+    expect(remainingSheetSlots(plan, 99_991)).toBe(0)
+    expect(remainingSheetSlots(plan, LIMITS.copies)).toBe(0)
+    expect(remainingSheetSlots({ ...plan, perSheet: 10 }, 99_995)).toBe(5)
+
+    const slots = (perSheet: number, ...quantities: number[]) =>
+      remainingSeparateSlots({ ...plan, perSheet }, quantities.map(quantity => ({ quantity })))
+    expect(slots(10, 99_985, 5)).toBe(10)
+    // Each design fits alone, but together they do not.
+    expect(slots(10, 99_985, 5, 1)).toBe(0)
+    // One design cannot be completed, so the other's empty slots are not offered either.
+    expect(slots(18, 99_991, 3)).toBe(0)
+
+    for (const perSheet of [0, -1, 1.5, NaN, Infinity]) {
+      expect(remainingSheetSlots({ ...plan, perSheet }, 3)).toBe(0)
+      expect(slots(perSheet, 3)).toBe(0)
+    }
+    for (const quantity of [-1, 1.5, NaN, Infinity]) {
+      expect(remainingSheetSlots(plan, quantity)).toBe(0)
+      expect(slots(18, 3, quantity)).toBe(0)
+    }
   })
 
   it('returns errors for zero capacity, tiny-circle overload and excessive page counts', () => {

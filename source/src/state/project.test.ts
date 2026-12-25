@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createHistory, historyReducer } from './project'
+import { buildSheetPlan, remainingSeparateSlots } from '../core/layout'
+import { validateProject } from '../core/validation'
 import type { Imported } from '../bridge'
 
 function sampleImport(id: string, name: string, suggestedFill = '#112233'): Imported {
@@ -101,5 +103,87 @@ describe('project history and batch actions', () => {
     state = historyReducer(state, { type: 'removeZeroCopies' })
     expect(state.present.designs.map(d => d.name)).toEqual(['Pin A', 'Pin B'])
     expect(state.present.assets).toHaveLength(2)
+  })
+
+  it('fills each separate design sheet in one undoable step without adding sheets', () => {
+    let state = createHistory()
+    state = historyReducer(state, { type: 'import', images: ['a1', 'a2', 'a3'].map(id => sampleImport(id, id)) })
+    state = historyReducer(state, { type: 'setQuantityAll', quantity: 3 })
+    const { settings } = state.present
+    state = historyReducer(state, { type: 'settings', settings: { ...settings, layout: { ...settings.layout, mixing: 'separate' } } })
+    const plan = () => {
+      const result = buildSheetPlan(state.present)
+      if (!result.ok) throw new Error(result.error)
+      return result.plan
+    }
+    const quantities = () => state.present.designs.map(d => d.quantity)
+    const before = state
+    expect(plan().perSheet).toBe(18)
+    expect(remainingSeparateSlots(plan(), state.present.designs)).toBe(45)
+
+    state = historyReducer(state, { type: 'fillSeparateSheets', perSheet: plan().perSheet })
+    expect(quantities()).toEqual([18, 18, 18])
+    expect(plan().sheets.map(sheet => sheet.slots.length)).toEqual([18, 18, 18])
+    expect(remainingSeparateSlots(plan(), state.present.designs)).toBe(0)
+    expect(state.past).toHaveLength(before.past.length + 1)
+    expect(historyReducer(state, { type: 'fillSeparateSheets', perSheet: 18 })).toBe(state)
+
+    state = historyReducer(state, { type: 'undo' })
+    expect(state.present).toBe(before.present)
+
+    const [full, zero, partial] = state.present.designs
+    state = historyReducer(state, { type: 'design', id: full.id, patch: { quantity: 20 } })
+    state = historyReducer(state, { type: 'design', id: zero.id, patch: { quantity: 0 } })
+    state = historyReducer(state, { type: 'design', id: partial.id, patch: { quantity: 7 } })
+    state = historyReducer(state, { type: 'fillSeparateSheets', perSheet: 10 })
+    expect(quantities()).toEqual([20, 0, 10])
+
+    state = historyReducer(state, { type: 'setQuantityAll', quantity: 0 })
+    expect(historyReducer(state, { type: 'fillSeparateSheets', perSheet: 18 })).toBe(state)
+    state = historyReducer(state, { type: 'fillRemaining', remaining: 4, designId: partial.id })
+    expect(quantities()).toEqual([0, 0, 4])
+  })
+
+  it('fills completely or not at all at the copy limit and rejects invalid counts', () => {
+    const withQuantities = (...values: number[]) => {
+      let state = historyReducer(createHistory(), { type: 'import', images: values.map((_, i) => sampleImport(`a${i}`, `Pin ${i}`)) })
+      values.forEach((quantity, i) => {
+        state = historyReducer(state, { type: 'design', id: state.present.designs[i].id, patch: { quantity } })
+      })
+      return state
+    }
+    const quantities = (state: ReturnType<typeof createHistory>) => state.present.designs.map(d => d.quantity)
+
+    // Reaching the limit exactly is allowed, valid and undone in one step.
+    const separate = withQuantities(99_985, 5)
+    const separateFilled = historyReducer(separate, { type: 'fillSeparateSheets', perSheet: 10 })
+    expect(quantities(separateFilled)).toEqual([99_990, 10])
+    expect(validateProject(separateFilled.present)).toEqual([])
+    expect(historyReducer(separateFilled, { type: 'undo' }).present).toBe(separate.present)
+
+    const mixed = withQuantities(99_990, 4)
+    const [first, second] = mixed.present.designs
+    const mixedFilled = historyReducer(mixed, { type: 'fillRemaining', remaining: 6 })
+    expect(quantities(mixedFilled)).toEqual([99_993, 7])
+    expect(validateProject(mixedFilled.present)).toEqual([])
+    expect(historyReducer(mixedFilled, { type: 'undo' }).present).toBe(mixed.present)
+    expect(quantities(historyReducer(mixed, { type: 'fillRemaining', remaining: 6, designId: second.id }))).toEqual([99_990, 10])
+
+    // One copy too many leaves the project and history untouched, with no partial fill.
+    expect(historyReducer(mixed, { type: 'fillRemaining', remaining: 7 })).toBe(mixed)
+    for (const { id } of [first, second]) {
+      expect(historyReducer(mixed, { type: 'fillRemaining', remaining: 7, designId: id })).toBe(mixed)
+    }
+    const aggregate = withQuantities(99_985, 5, 1)
+    expect(historyReducer(aggregate, { type: 'fillSeparateSheets', perSheet: 10 })).toBe(aggregate)
+    const single = withQuantities(99_991, 3)
+    expect(historyReducer(single, { type: 'fillSeparateSheets', perSheet: 18 })).toBe(single)
+
+    const small = withQuantities(3, 3)
+    for (const value of [0, -1, 1.5, NaN, Infinity]) {
+      expect(historyReducer(small, { type: 'fillSeparateSheets', perSheet: value })).toBe(small)
+      expect(historyReducer(small, { type: 'fillRemaining', remaining: value })).toBe(small)
+      expect(historyReducer(small, { type: 'fillRemaining', remaining: value, designId: small.present.designs[0].id })).toBe(small)
+    }
   })
 })

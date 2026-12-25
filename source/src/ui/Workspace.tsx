@@ -1,8 +1,39 @@
-import { useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Component as AppleColorPicker } from '@/components/ui/apple-color-picker'
 import { effectivePpi, type Asset, type CircleSettings, type Design, type FitMode } from '../core/model'
+import { filterArtwork, hasLowPpi, isFiltering, LOW_PPI, NO_FILTER, sharesDesigns, type ArtworkFilter } from './artworkFilter'
 import { Check, NumberField, SelectField } from './controls'
 import { Icon } from './Icon'
+
+const STATUS_FILTERS: { id: ArtworkFilter['status']; label: string; title: string }[] = [
+  { id: 'all', label: 'All', title: 'Every design in this project' },
+  { id: 'attention', label: 'Needs attention', title: `Source file missing, or below ${LOW_PPI} PPI at print size` },
+  { id: 'ready', label: 'Ready', title: `Source file available, at least ${LOW_PPI} PPI at print size` },
+]
+
+// The tray and gallery mount separately; this carries the filter across when switching views.
+let remembered: { filter: ArtworkFilter; designs: Design[] } = { filter: NO_FILTER, designs: [] }
+
+/** Scrolls only the list, never the page, and only as far as needed. */
+function revealInList(list: HTMLElement, row: Element) {
+  const view = list.getBoundingClientRect()
+  const item = row.getBoundingClientRect()
+  if (item.top < view.top) list.scrollTop -= view.top - item.top + 4
+  else if (item.bottom > view.bottom) list.scrollTop += Math.min(item.bottom - view.bottom + 4, item.top - view.top)
+  if (item.left < view.left) list.scrollLeft -= view.left - item.left + 4
+  else if (item.right > view.right) list.scrollLeft += Math.min(item.right - view.right + 4, item.left - view.left)
+}
+
+function noMatchCopy({ query, status }: ArtworkFilter): { title: string; detail: string } {
+  const search = query.trim()
+  if (search) {
+    const label = STATUS_FILTERS.find(option => option.id === status)!.label
+    return { title: 'No matches', detail: `No design names match “${search}”${status === 'all' ? '' : ` in ${label}`}.` }
+  }
+  return status === 'attention'
+    ? { title: 'Nothing needs attention', detail: `Every design has its source file and at least ${LOW_PPI} PPI.` }
+    : { title: 'No designs are ready', detail: `Every design has a missing source file or is below ${LOW_PPI} PPI.` }
+}
 
 function normalizeAngle(deg: number): number {
   const wrapped = ((deg + 180) % 360 + 360) % 360 - 180
@@ -49,9 +80,116 @@ export function ArtworkLibrary({
   currentFill?: string
 }) {
   const [batchCopies, setBatchCopies] = useState(5)
+  const [filter, setFilter] = useState(remembered.filter)
+  const [knownDesigns, setKnownDesigns] = useState(remembered.designs)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const batchNoteId = useId()
+
+  // A filter belongs to the project it was set in; opening another one starts unfiltered.
+  if (knownDesigns !== designs) {
+    setKnownDesigns(designs)
+    if (filter !== NO_FILTER && !sharesDesigns(knownDesigns, designs)) setFilter(NO_FILTER)
+  }
+  useEffect(() => { remembered = { filter, designs } }, [filter, designs])
+
+  const { matches, outside, counts } = useMemo(
+    () => filterArtwork(designs, sources, filter, selectedId),
+    [designs, sources, filter, selectedId],
+  )
+  const rows = outside ? [outside, ...matches] : matches
+  const hiddenCount = designs.length - rows.length
+  const filtering = isFiltering(filter)
+  const noMatches = designs.length > 0 && matches.length === 0
+  const emptyCopy = noMatches ? noMatchCopy(filter) : null
+
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const row = list?.querySelector('.design-row.selected')
+    if (list && row) revealInList(list, row)
+  }, [selectedId, filter, variant])
+
+  const resetFilter = () => {
+    setFilter(NO_FILTER)
+    // The reset button unmounts, so hand focus to a control that stays.
+    searchRef.current?.focus({ preventScroll: true })
+  }
+
+  const filterBar = designs.length ? (
+    <div className="library-filter" role="search" aria-label="Find artwork">
+      <input
+        ref={searchRef}
+        className="library-search"
+        type="search"
+        name="artwork-search"
+        aria-label="Search artwork by name"
+        placeholder={variant === 'tray' ? 'Search' : 'Search by name'}
+        autoComplete="off"
+        spellCheck={false}
+        maxLength={200}
+        value={filter.query}
+        onChange={event => setFilter({ ...filter, query: event.target.value })}
+        onKeyDown={event => {
+          if (event.key !== 'Escape' || !filter.query) return
+          event.preventDefault()
+          setFilter({ ...filter, query: '' })
+        }}
+      />
+      <p className="library-count" role="status" aria-live="polite" aria-atomic="true">
+        <span aria-hidden="true">
+          {variant === 'tray' ? `${matches.length}/${designs.length}` : `Showing ${matches.length} of ${designs.length}`}
+        </span>
+        <span className="sr-only">
+          Showing {matches.length} of {designs.length} {designs.length === 1 ? 'design' : 'designs'}.
+          {outside ? ' The selected design is not in these results and stays selected.' : ''}
+        </span>
+      </p>
+      {variant === 'tray' ? (
+        <select
+          className="library-status-select"
+          name="artwork-status"
+          aria-label="Filter artwork by status"
+          title={STATUS_FILTERS.find(option => option.id === filter.status)?.title}
+          value={filter.status}
+          onChange={event => setFilter({ ...filter, status: event.target.value as ArtworkFilter['status'] })}
+        >
+          {STATUS_FILTERS.map(option => (
+            <option key={option.id} value={option.id}>{option.label} ({counts[option.id]})</option>
+          ))}
+        </select>
+      ) : (
+        <div className="library-status" role="group" aria-label="Filter artwork by status">
+          {STATUS_FILTERS.map(option => (
+            <button
+              key={option.id}
+              type="button"
+              title={option.title}
+              aria-pressed={filter.status === option.id}
+              onClick={() => setFilter({ ...filter, status: option.id })}
+            >
+              {option.id === 'attention' && counts.attention > 0 ? <Icon name="alert" size={13} /> : null}
+              {option.label} <span>{counts[option.id]}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {filtering ? (
+        <button
+          type="button"
+          className={variant === 'tray' ? 'icon-button quiet-button library-reset' : 'text-button library-reset'}
+          aria-label="Reset filters"
+          title="Reset filters"
+          onClick={resetFilter}
+        >
+          <Icon name="close" size={14} />
+          {variant === 'gallery' ? 'Reset filters' : null}
+        </button>
+      ) : null}
+    </div>
+  ) : null
 
   return (
-    <section className="designs-panel" aria-label="Artwork library" data-variant={variant}>
+    <section className="designs-panel" aria-label="Artwork library" data-variant={variant} data-filterable={designs.length > 0}>
       <div className="library-header">
         {variant === 'tray' ? (
           <div className="artwork-rail-heading">
@@ -67,7 +205,11 @@ export function ArtworkLibrary({
       </div>
 
       {variant === 'gallery' && designs.length > 0 ? (
-        <div className="batch-bar" role="region" aria-label="Batch artwork actions">
+        <div className="batch-bar" role="region" aria-label="Batch artwork actions" aria-describedby={batchNoteId}>
+          <p className="batch-scope" id={batchNoteId}>
+            Batch actions apply to all designs, including hidden results.
+            {hiddenCount > 0 ? <strong> {hiddenCount} hidden now.</strong> : null}
+          </p>
           <div className="batch-group">
             <span className="batch-label">Fit all</span>
             <div className="batch-buttons" role="group" aria-label="Fit all designs">
@@ -114,12 +256,21 @@ export function ArtworkLibrary({
         </div>
       ) : null}
 
-      <div className="design-list">
+      {filterBar}
+
+      <div className="design-list" ref={listRef} role="group" aria-label="Designs" data-no-matches={noMatches}>
+        {emptyCopy ? (
+          <div className="no-matches">
+            <strong>{emptyCopy.title}</strong>
+            <p>{emptyCopy.detail}</p>
+            <button type="button" className="text-button" onClick={resetFilter}>Show all designs</button>
+          </div>
+        ) : null}
         {designs.length ? (
-          designs.map(design => {
-            const lowRes = effectivePpi(design.transform) < 200
+          rows.map(design => {
+            const lowRes = hasLowPpi(design)
             return (
-              <div key={design.id} className={`design-row ${selectedId === design.id ? 'selected' : ''}`}>
+              <div key={design.id} className={`design-row ${selectedId === design.id ? 'selected' : ''} ${design === outside ? 'outside-results' : ''}`}>
                 <button className="design-select" onClick={() => onSelect(design.id)} aria-pressed={selectedId === design.id}>
                   {sources[design.assetId] ? (
                     <img src={sources[design.assetId]} width="52" height="52" alt="" />
@@ -136,9 +287,13 @@ export function ArtworkLibrary({
                         {design.quantity.toLocaleString()} {design.quantity === 1 ? 'copy' : 'copies'}
                       </small>
                       {variant === 'tray' && lowRes ? (
-                        <span className="tray-ppi-warning" title="Below 200 source PPI" aria-hidden="true">
+                        <span className="tray-ppi-warning" title="Below 200 source PPI">
                           <Icon name="alert" size={12} />
+                          <span className="sr-only">Low PPI</span>
                         </span>
+                      ) : null}
+                      {design === outside ? (
+                        <span className="outside-note" title="Still selected. It does not match the current search or filter.">Not in results</span>
                       ) : null}
                       {selectedId === design.id ? (
                         <span className="design-selected-mark" aria-hidden="true">

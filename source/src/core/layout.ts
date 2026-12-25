@@ -25,10 +25,25 @@ function centers(w: number, h: number, d: number, gap: number, stagger: boolean,
   return out
 }
 
+const isCopyCount = (n: number) => Number.isSafeInteger(n) && n >= 0
+const canFill = (plan: SheetPlan) => !plan.variableCapacity && Number.isSafeInteger(plan.perSheet) && plan.perSheet > 0
+
+/** Empty slots on the last sheet, or 0 when filling them all would exceed the project copy limit. */
 export function remainingSheetSlots(plan: SheetPlan, totalCopies: number): number {
-  if (plan.variableCapacity || plan.perSheet <= 0) return 0
-  if (totalCopies <= 0) return plan.perSheet
-  return (plan.perSheet - (totalCopies % plan.perSheet)) % plan.perSheet
+  if (!canFill(plan) || !isCopyCount(totalCopies)) return 0
+  const slots = totalCopies === 0 ? plan.perSheet : (plan.perSheet - (totalCopies % plan.perSheet)) % plan.perSheet
+  return totalCopies + slots <= LIMITS.copies ? slots : 0
+}
+
+/**
+ * Empty slots on each active design's own last sheet. Designs with zero copies have no sheet to fill.
+ * Returns 0 when filling every sheet would exceed the project copy limit, so a partial fill is never offered.
+ */
+export function remainingSeparateSlots(plan: SheetPlan, designs: Pick<Design, 'quantity'>[]): number {
+  if (!canFill(plan) || !designs.every(d => isCopyCount(d.quantity))) return 0
+  const total = designs.reduce((sum, d) => sum + d.quantity, 0)
+  const filled = designs.reduce((sum, d) => sum + Math.ceil(d.quantity / plan.perSheet) * plan.perSheet, 0)
+  return filled <= LIMITS.copies ? filled - total : 0
 }
 
 type Entry = { design: Design; diameter: number }

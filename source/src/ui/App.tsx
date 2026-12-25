@@ -1,6 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { designCircles, effectivePpi, fitImage, newProject, STARTER_PRESETS, type CircleSettings, type Design, type FitMode, type Preset, type Project } from '../core/model'
-import { buildSheetPlan, remainingSheetSlots } from '../core/layout'
+import { buildSheetPlan, remainingSeparateSlots, remainingSheetSlots } from '../core/layout'
 import { validateProject } from '../core/validation'
 import { buildRenderSpec, checkExportSize, type RenderSpec } from '../render/spec'
 import { createHistory, historyReducer } from '../state/project'
@@ -78,7 +78,15 @@ export function App() {
   const saveState = ioBusy ? 'working' : dirty ? 'unsaved' : location ? 'saved' : 'local'
   const saveLabel = ioBusy ? 'Working…' : dirty ? 'Unsaved changes' : location ? 'Saved locally' : 'Local project'
   const total = project.designs.reduce((n, d) => n + (Number.isFinite(d.quantity) ? d.quantity : 0), 0)
-  const remainingSlots = renderedSpec && deferred === project ? remainingSheetSlots(renderedSpec.plan, total) : 0
+  const separateSheets = project.settings.layout.mixing === 'separate'
+  const remainingSlots = !renderedSpec || deferred !== project ? 0
+    : separateSheets ? remainingSeparateSlots(renderedSpec.plan, project.designs) : remainingSheetSlots(renderedSpec.plan, total)
+  const fillSheets = () => {
+    if (!renderedSpec || remainingSlots <= 0) return
+    dispatch(separateSheets
+      ? { type: 'fillSeparateSheets', perSheet: renderedSpec.plan.perSheet }
+      : { type: 'fillRemaining', remaining: remainingSlots })
+  }
   const lowResCount = project.designs.filter(d => d.quantity > 0 && effectivePpi(d.transform) < 200).length
   const currentDesignId = design?.id
 
@@ -495,7 +503,7 @@ export function App() {
       onSetQuantity={(id, quantity) => dispatch({ type: 'design', id, patch: { quantity } })}
       onApplyFitAll={mode => dispatch({ type: 'applyFitAll', mode })}
       onSetQuantityAll={quantity => dispatch({ type: 'setQuantityAll', quantity })}
-      onFillSheet={() => dispatch({ type: 'fillRemaining', remaining: remainingSlots })}
+      onFillSheet={fillSheets}
       onApplyEdgeFills={() => dispatch({ type: 'applySuggestedFills', fills: suggestedFills })}
       onApplyCurrentFillAll={() => { if (design) dispatch({ type: 'applyFillAll', fill: design.fill }) }}
       currentFill={design?.fill}
@@ -856,7 +864,7 @@ export function App() {
             {plan && total > 0 && remainingSlots > 0 && project.designs.length > 0 ? (
               <p className="packing-fill-row">
                 <span>Sheet space</span>
-                <button type="button" className="text-button" onClick={() => dispatch({ type: 'fillRemaining', remaining: remainingSlots })}>
+                <button type="button" className="text-button" onClick={fillSheets}>
                   Fill {remainingSlots} {remainingSlots === 1 ? 'empty slot' : 'empty slots'}
                 </button>
               </p>
