@@ -39,15 +39,29 @@ describe('artwork library filter', () => {
     expect(search('asset-a')).toEqual([])
   })
 
-  it('combines search with status while counts keep describing the whole project', () => {
-    const result = filterArtwork(designs, sources, { query: 'star', status: 'attention' })
-    expect(ids(result.matches)).toEqual(['b'])
-    expect(result.counts).toEqual({ all: 4, attention: 2, ready: 2 })
+  it('counts multiword name matches independently of status and keeps excluded selections visible', () => {
+    for (const status of ['all', 'ready', 'attention'] as const) {
+      const result = filterArtwork(designs, sources, { query: ' STAR sample ', status }, 'a')
+      expect(result.counts).toEqual({ all: 2, attention: 1, ready: 1 })
+      expect(ids(result.matches)).toEqual(status === 'all' ? ['a', 'b'] : status === 'ready' ? ['a'] : ['b'])
+      expect(result.outside).toBe(status === 'attention' ? designs[0] : undefined)
+    }
+  })
+
+  it('distinguishes an empty status from an empty name search', () => {
+    const cafe = filterArtwork(designs, sources, { query: 'cafe', status: 'attention' })
+    expect(cafe.matches).toEqual([])
+    expect(cafe.counts).toEqual({ all: 1, attention: 0, ready: 1 })
+    const none = filterArtwork(designs, sources, { query: 'unknown', status: 'ready' }, 'c')
+    expect(none.matches).toEqual([])
+    expect(none.counts).toEqual({ all: 0, attention: 0, ready: 0 })
+    expect(none.outside).toBe(designs[2])
   })
 
   it('reports a selected design outside the results without counting it as a match', () => {
     const outside = filterArtwork(designs, sources, { query: 'square', status: 'all' }, 'a')
     expect(ids(outside.matches)).toEqual(['d'])
+    expect(outside.counts).toEqual({ all: 1, attention: 1, ready: 0 })
     expect(outside.outside?.id).toBe('a')
     expect(filterArtwork(designs, sources, { query: 'square', status: 'all' }, 'd').outside).toBeUndefined()
   })
