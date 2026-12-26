@@ -6,7 +6,7 @@ import { Check, NumberField, SelectField } from './controls'
 import { Icon } from './Icon'
 
 const STATUS_FILTERS: { id: ArtworkFilter['status']; label: string; title: string }[] = [
-  { id: 'all', label: 'All', title: 'Every design in this project' },
+  { id: 'all', label: 'All', title: 'All designs regardless of status' },
   { id: 'attention', label: 'Needs attention', title: `Source file missing, or below ${LOW_PPI} PPI at print size` },
   { id: 'ready', label: 'Ready', title: `Source file available, at least ${LOW_PPI} PPI at print size` },
 ]
@@ -24,11 +24,12 @@ function revealInList(list: HTMLElement, row: Element) {
   else if (item.right > view.right) list.scrollLeft += Math.min(item.right - view.right + 4, item.left - view.left)
 }
 
-function noMatchCopy({ query, status }: ArtworkFilter): { title: string; detail: string } {
+function noMatchCopy({ query, status }: ArtworkFilter, nameMatches: number): { title: string; detail: string } {
   const search = query.trim()
   if (search) {
+    if (!nameMatches) return { title: 'No matches', detail: `No design names match “${search}”.` }
     const label = STATUS_FILTERS.find(option => option.id === status)!.label
-    return { title: 'No matches', detail: `No design names match “${search}”${status === 'all' ? '' : ` in ${label}`}.` }
+    return { title: `No matches in ${label}`, detail: `Choose All to see designs matching “${search}”.` }
   }
   return status === 'attention'
     ? { title: 'Nothing needs attention', detail: `Every design has its source file and at least ${LOW_PPI} PPI.` }
@@ -101,7 +102,12 @@ export function ArtworkLibrary({
   const hiddenCount = designs.length - rows.length
   const filtering = isFiltering(filter)
   const noMatches = designs.length > 0 && matches.length === 0
-  const emptyCopy = noMatches ? noMatchCopy(filter) : null
+  const emptyCopy = noMatches ? noMatchCopy(filter, counts.all) : null
+  const searching = filter.query.trim() !== ''
+  const statusTitle = (title: string) => searching ? `Within search results: ${title}` : title
+  const unit = searching ? (counts.all === 1 ? 'name match' : 'name matches') : (counts.all === 1 ? 'design' : 'designs')
+  const summary = counts.all === 0 ? 'No matches'
+    : `Showing ${matches.length} of ${counts.all} ${unit}`
 
   useLayoutEffect(() => {
     const list = listRef.current
@@ -135,12 +141,12 @@ export function ArtworkLibrary({
           setFilter({ ...filter, query: '' })
         }}
       />
-      <p className="library-count" role="status" aria-live="polite" aria-atomic="true">
+      <p className="library-count" title={summary} role="status" aria-live="polite" aria-atomic="true">
         <span aria-hidden="true">
-          {variant === 'tray' ? `${matches.length}/${designs.length}` : `Showing ${matches.length} of ${designs.length}`}
+          {variant === 'tray' && counts.all > 0 ? `${matches.length}/${counts.all}` : summary}
         </span>
         <span className="sr-only">
-          Showing {matches.length} of {designs.length} {designs.length === 1 ? 'design' : 'designs'}.
+          {summary}.
           {outside ? ' The selected design is not in these results and stays selected.' : ''}
         </span>
       </p>
@@ -149,7 +155,7 @@ export function ArtworkLibrary({
           className="library-status-select"
           name="artwork-status"
           aria-label="Filter artwork by status"
-          title={STATUS_FILTERS.find(option => option.id === filter.status)?.title}
+          title={statusTitle(STATUS_FILTERS.find(option => option.id === filter.status)!.title)}
           value={filter.status}
           onChange={event => setFilter({ ...filter, status: event.target.value as ArtworkFilter['status'] })}
         >
@@ -163,7 +169,7 @@ export function ArtworkLibrary({
             <button
               key={option.id}
               type="button"
-              title={option.title}
+              title={statusTitle(option.title)}
               aria-pressed={filter.status === option.id}
               onClick={() => setFilter({ ...filter, status: option.id })}
             >

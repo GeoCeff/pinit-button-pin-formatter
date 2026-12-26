@@ -21,19 +21,25 @@ const searchable = (text: string) => text.normalize('NFKD').replace(/\p{M}/gu, '
 /**
  * View-only: never reorders or edits designs. `outside` is the selected design when the filter
  * excludes it, so the caller can keep it on screen without counting it as a result.
- * Status counts always cover the whole project.
+ * Count name matches before applying the status filter.
  */
 export function filterArtwork(designs: Design[], sources: Record<string, string>, filter: ArtworkFilter, selectedId?: string) {
   const words = searchable(filter.query).split(/\s+/).filter(Boolean)
-  const counts = { all: designs.length, attention: 0, ready: 0 }
+  const counts = { all: 0, attention: 0, ready: 0 }
   const matches: Design[] = []
   let outside: Design | undefined
   for (const design of designs) {
-    const status = artworkStatus(design, sources)
-    counts[status]++
     const name = searchable(design.name)
-    if ((filter.status === 'all' || filter.status === status) && words.every(word => name.includes(word))) matches.push(design)
-    else if (design.id === selectedId) outside = design
+    if (words.every(word => name.includes(word))) {
+      const status = artworkStatus(design, sources)
+      counts.all++
+      counts[status]++
+      if (filter.status === 'all' || filter.status === status) {
+        matches.push(design)
+        continue
+      }
+    }
+    if (design.id === selectedId) outside = design
   }
   return { matches, outside, counts }
 }
